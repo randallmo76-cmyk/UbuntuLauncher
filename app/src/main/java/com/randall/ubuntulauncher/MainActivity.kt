@@ -3,6 +3,7 @@ package com.randall.ubuntulauncher
 import android.content.Intent
 import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -11,6 +12,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -56,6 +58,8 @@ class MainActivity : AppCompatActivity() {
             backCallback.isEnabled = appGrid.visibility == View.VISIBLE
         }
 
+        findViewById<ImageView>(R.id.btnExit).setOnClickListener { showExitDialog() }
+
         backCallback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() = hideGrid()
         }
@@ -64,12 +68,35 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        hideGrid()
     }
 
     private fun hideGrid() {
         appGrid.visibility = View.GONE
         backCallback.isEnabled = false
+    }
+
+    private fun showExitDialog() {
+        val options = arrayOf("Abrir Android normal (temporal)", "Cambiar launcher predeterminado")
+        AlertDialog.Builder(this)
+            .setTitle("Salir del launcher")
+            .setItems(options) { _, which ->
+                if (which == 0) openOtherHome() else startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun openOtherHome() {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val other = packageManager.queryIntentActivities(intent, 0)
+            .firstOrNull { it.activityInfo.packageName != packageName }
+        if (other != null) {
+            val launch = Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_HOME)
+                .setClassName(other.activityInfo.packageName, other.activityInfo.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(launch)
+        }
     }
 
     private fun loadApps(): List<AppItem> {

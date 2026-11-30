@@ -1,13 +1,19 @@
 package com.randall.ubuntulauncher
 
+import android.app.admin.DevicePolicyManager
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.DragEvent
+import android.view.GestureDetector
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -31,10 +37,22 @@ data class AppItem(val label: String, val packageName: String, val icon: Drawabl
 class MainActivity : AppCompatActivity() {
 
     private lateinit var appGrid: RecyclerView
+    private lateinit var pageAdapter: PageAdapter
     private lateinit var backCallback: OnBackPressedCallback
     private lateinit var dockContainer: LinearLayout
-    private lateinit var allApps: List<AppItem>
+    private lateinit var allApps: MutableList<AppItem>
+    private lateinit var doubleTapDetector: GestureDetector
     private val dockPackages = mutableListOf<String>()
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var edgeDirection = 0
+    private val edgeRunnable = object : Runnable {
+        override fun run() {
+            if (edgeDirection != 0) {
+                scrollPage(edgeDirection)
+                uiHandler.postDelayed(this, 900)
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,23 +64,29 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        allApps = loadApps()
+        allApps = applySavedOrder(loadApps()).toMutableList()
 
         // Ventanas: cada página tiene 24 íconos y se pasa hacia abajo
         appGrid = findViewById(R.id.appGrid)
         appGrid.setPadding(0, 0, 0, 0)
         appGrid.layoutManager = LinearLayoutManager(this, RecyclerView.VERTICAL, false)
-        appGrid.adapter = PageAdapter(
+        pageAdapter = PageAdapter(
             allApps.chunked(24),
             { openApp(it) },
-            { view, app -> startDrag(view, app) }
+            { view, app -> startDrag(view, app) },
+            { dragged, target -> swapApps(dragged, target) }
         )
+        appGrid.adapter = pageAdapter
         PagerSnapHelper().attachToRecyclerView(appGrid)
         appGrid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
                 applyFlyEffect(rv)
             }
         })
+
+        // Franjas para cambiar de ventana mientras se arrastra
+        setupEdge(findViewById(R.id.edgeUp), -1)
+        setupEdge(findViewById(R.id.edgeDown), 1)
 
         // Dock editable
         dockContainer = findViewById(R.id.dockApps)
@@ -81,10 +105,130 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() = hideGrid()
         }
         onBackPressedDispatcher.addCallback(this, backCallback)
+
+        // Doble toque en una zona sin íconos: apagar pantalla
+        doubleTapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (!isOverIcon(e.rawX, e.rawY)) lockScreen()
+                return true
+            }
+        })
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        doubleTapDetector.onTouchEvent(ev)
+        return super.dispatchTouchEvent(ev)
+    }
+
+    // ---------- Apagar pantalla ----------
+
+    private fun iconViews(): List<View> {
+        val list = mutableListOf<View>()
+        for (i in 0 until dockContainer.childCount) list.add(dockContainer.getChildAt(i))
+        list.add(findViewById<View>(R.id.btnExit))
+        list.add(findViewById<View>(R.id.btnShowApps))
+        if (appGrid.visibility == View.VISIBLE) {
+            for (i in 0 until appGrid.childCount) {
+                val pageGrid = appGrid.getChildAt(i).findViewById<RecyclerView>(R.id.pageGrid) ?: continue
+                for (j in 0 until pageGrid.childCount) list.add(pageGrid.getChildAt(j))
+            }
+        }
+        return list
+    }
+
+    private fun isOverIcon(x: Float, y: Float): Boolean {
+        val loc = IntArray(2)
+        return iconViews().any { v ->
+            v.getLocationOnScreen(loc)
+            x >= loc[0] && x <= loc[0] + v.width && y >= loc[1] && y <= loc[1] + v.height
+        }
+    }
+
+    private fun lockScreen() {
+        val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val admin = ComponentName(this, ScreenOffAdminReceiver::class.java)
+        if (dpm.isAdminActive(admin)) {
+            dpm.lockNow()
+        } else {
+            val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin)
+                .putExtra(
+                    DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                    "Necesario para apagar la pantalla con doble toque."
+                )
+            startActivity(intent)
+        }
+    }
+
+    // ---------- Orden de los íconos ----------
+
+    private fun applySavedOrder(apps: List<AppItem>): List<AppItem> {
+        val saved = getSharedPreferences("launcher", MODE_PRIVATE).getString("order", null)
+            ?: return apps
+        val byPkg = apps.associateBy { it.packageName }
+        val ordered = saved.split(",").filter { it.isNotEmpty() }.mapNotNull { byPkg[it] }
+        val orderedPkgs = ordered.map { it.packageName }.toSet()
+        val rest = apps.filter { it.packageName !in orderedPkgs }
+        return ordered + rest
+    }
+
+    private fun saveOrder() {
+        getSharedPreferences("launcher", MODE_PRIVATE)
+            .edit()
+            .putString("order", allApps.joinToString(",") { it.packageName })
+            .apply()
+    }
+
+    private fun swapApps(a: AppItem, b: AppItem) {
+        if (a.packageName == b.packageName) return
+        val i = allApps.indexOfFirst { it.packageName == a.packageName }
+        val j = allApps.indexOfFirst { it.packageName == b.packageName }
+        if (i < 0 || j < 0) return
+        val tmp = allApps[i]
+        allApps[i] = allApps[j]
+        allApps[j] = tmp
+        saveOrder()
+        pageAdapter.update(allApps.chunked(24))
+        appGrid.post { applyFlyEffect(appGrid) }
+    }
+
+    private fun scrollPage(direction: Int) {
+        val lm = appGrid.layoutManager as LinearLayoutManager
+        var current = lm.findFirstCompletelyVisibleItemPosition()
+        if (current < 0) current = lm.findFirstVisibleItemPosition()
+        val last = (appGrid.adapter?.itemCount ?: 1) - 1
+        val target = (current + direction).coerceIn(0, last)
+        appGrid.smoothScrollToPosition(target)
+    }
+
+    private fun setupEdge(edge: View, direction: Int) {
+        edge.setOnDragListener { v, event ->
+            when (event.action) {
+                DragEvent.ACTION_DRAG_STARTED -> event.localState is AppItem
+                DragEvent.ACTION_DRAG_ENTERED -> {
+                    edgeDirection = direction
+                    uiHandler.removeCallbacks(edgeRunnable)
+                    uiHandler.postDelayed(edgeRunnable, 400)
+                    true
+                }
+                DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DROP -> {
+                    edgeDirection = 0
+                    uiHandler.removeCallbacks(edgeRunnable)
+                    true
+                }
+                DragEvent.ACTION_DRAG_ENDED -> {
+                    edgeDirection = 0
+                    uiHandler.removeCallbacks(edgeRunnable)
+                    v.visibility = View.GONE
+                    true
+                }
+                else -> true
+            }
+        }
     }
 
     // ---------- Dock ----------
@@ -148,8 +292,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startDrag(view: View, app: AppItem) {
+        val up = findViewById<View>(R.id.edgeUp)
+        val down = findViewById<View>(R.id.edgeDown)
+        up.visibility = View.VISIBLE
+        down.visibility = View.VISIBLE
         val data = ClipData.newPlainText("app", app.packageName)
-        view.startDragAndDrop(data, View.DragShadowBuilder(view), app, 0)
+        val started = view.startDragAndDrop(data, View.DragShadowBuilder(view), app, 0)
+        if (!started) {
+            up.visibility = View.GONE
+            down.visibility = View.GONE
+        }
     }
 
     private fun setupDockDrop(column: View) {
@@ -243,13 +395,19 @@ class MainActivity : AppCompatActivity() {
 }
 
 class PageAdapter(
-    private val pages: List<List<AppItem>>,
+    private var pages: List<List<AppItem>>,
     private val onClick: (AppItem) -> Unit,
-    private val onLongClick: (View, AppItem) -> Unit
+    private val onLongClick: (View, AppItem) -> Unit,
+    private val onSwap: (AppItem, AppItem) -> Unit
 ) : RecyclerView.Adapter<PageAdapter.PageVH>() {
 
     class PageVH(v: View) : RecyclerView.ViewHolder(v) {
         val grid: RecyclerView = v.findViewById(R.id.pageGrid)
+    }
+
+    fun update(newPages: List<List<AppItem>>) {
+        pages = newPages
+        notifyDataSetChanged()
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageVH {
@@ -262,7 +420,7 @@ class PageAdapter(
     }
 
     override fun onBindViewHolder(holder: PageVH, position: Int) {
-        holder.grid.adapter = AppAdapter(pages[position], onClick, onLongClick)
+        holder.grid.adapter = AppAdapter(pages[position], onClick, onLongClick, onSwap)
     }
 
     override fun getItemCount() = pages.size
@@ -271,7 +429,8 @@ class PageAdapter(
 class AppAdapter(
     private val apps: List<AppItem>,
     private val onClick: (AppItem) -> Unit,
-    private val onLongClick: (View, AppItem) -> Unit
+    private val onLongClick: (View, AppItem) -> Unit,
+    private val onSwap: (AppItem, AppItem) -> Unit
 ) : RecyclerView.Adapter<AppAdapter.VH>() {
 
     class VH(v: View) : RecyclerView.ViewHolder(v) {
@@ -290,6 +449,26 @@ class AppAdapter(
         holder.itemView.setOnLongClickListener {
             onLongClick(it, app)
             true
+        }
+        holder.itemView.setOnDragListener { v, event ->
+            when (event.action) {
+                DragEvent.ACTION_DRAG_STARTED -> event.localState is AppItem
+                DragEvent.ACTION_DRAG_ENTERED -> {
+                    v.setBackgroundColor(Color.parseColor("#55E95420"))
+                    true
+                }
+                DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> {
+                    v.setBackgroundColor(Color.TRANSPARENT)
+                    true
+                }
+                DragEvent.ACTION_DROP -> {
+                    v.setBackgroundColor(Color.TRANSPARENT)
+                    val dragged = event.localState as AppItem
+                    onSwap(dragged, app)
+                    true
+                }
+                else -> true
+            }
         }
     }
 

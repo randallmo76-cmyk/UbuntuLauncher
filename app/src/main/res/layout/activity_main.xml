@@ -91,5 +91,29 @@
             android:background="#E62C001E"
             android:padding="8dp"
             android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/edgeUp"
+            android:layout_width="match_parent"
+            android:layout_height="32dp"
+            android:layout_gravity="top"
+            android:gravity="center"
+            android:text="▲  ventana anterior"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:background="#CCE95420"
+            android:visibility="gone" />
+
+        <TextView
+            android:id="@+id/edgeDown"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_gravity="bottom"
+            android:gravity="center"
+            android:text="▼  ventana siguiente"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:background="#CCE95420"
+            android:visibility="gone" />
     </FrameLayout>
 </LinearLayout>

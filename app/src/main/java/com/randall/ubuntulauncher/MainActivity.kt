@@ -17,7 +17,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
+import kotlin.math.abs
 
 data class AppItem(val label: String, val packageName: String, val icon: Drawable)
 
@@ -38,9 +41,17 @@ class MainActivity : AppCompatActivity() {
 
         val apps = loadApps()
 
+        // Ventanas: cada página tiene 24 íconos y se pasa hacia abajo
         appGrid = findViewById(R.id.appGrid)
-        appGrid.layoutManager = GridLayoutManager(this, 5)
-        appGrid.adapter = AppAdapter(apps) { openApp(it) }
+        appGrid.setPadding(0, 0, 0, 0)
+        appGrid.layoutManager = LinearLayoutManager(this, RecyclerView.VERTICAL, false)
+        appGrid.adapter = PageAdapter(apps.chunked(24)) { openApp(it) }
+        PagerSnapHelper().attachToRecyclerView(appGrid)
+        appGrid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                applyFlyEffect(rv)
+            }
+        })
 
         // Dock: por ahora las primeras 5 apps
         val dock = findViewById<LinearLayout>(R.id.dockApps)
@@ -68,6 +79,25 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+    }
+
+    // Efecto de volar: la página se inclina, se achica y se desvanece al alejarse
+    private fun applyFlyEffect(rv: RecyclerView) {
+        val h = rv.height.toFloat()
+        if (h == 0f) return
+        for (i in 0 until rv.childCount) {
+            val child = rv.getChildAt(i)
+            val p = (child.top / h).coerceIn(-1f, 1f)
+            val a = abs(p)
+            child.pivotX = child.width / 2f
+            child.pivotY = child.height / 2f
+            child.cameraDistance = 20000f
+            child.rotationX = p * -35f
+            child.scaleX = 1f - 0.25f * a
+            child.scaleY = 1f - 0.25f * a
+            child.alpha = 1f - 0.7f * a
+            child.translationY = -p * h * 0.12f
+        }
     }
 
     private fun hideGrid() {
@@ -112,6 +142,31 @@ class MainActivity : AppCompatActivity() {
         packageManager.getLaunchIntentForPackage(app.packageName)?.let { startActivity(it) }
         hideGrid()
     }
+}
+
+class PageAdapter(
+    private val pages: List<List<AppItem>>,
+    private val onClick: (AppItem) -> Unit
+) : RecyclerView.Adapter<PageAdapter.PageVH>() {
+
+    class PageVH(v: View) : RecyclerView.ViewHolder(v) {
+        val grid: RecyclerView = v.findViewById(R.id.pageGrid)
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageVH {
+        val v = LayoutInflater.from(parent.context).inflate(R.layout.item_page, parent, false)
+        val vh = PageVH(v)
+        vh.grid.layoutManager = object : GridLayoutManager(parent.context, 4) {
+            override fun canScrollVertically() = false
+        }
+        return vh
+    }
+
+    override fun onBindViewHolder(holder: PageVH, position: Int) {
+        holder.grid.adapter = AppAdapter(pages[position], onClick)
+    }
+
+    override fun getItemCount() = pages.size
 }
 
 class AppAdapter(

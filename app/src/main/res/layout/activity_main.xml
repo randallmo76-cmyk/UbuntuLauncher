@@ -9,20 +9,28 @@
 
     <!-- Dock -->
     <LinearLayout
+        android:id="@+id/dockColumn"
         android:layout_width="64dp"
         android:layout_height="match_parent"
         android:orientation="vertical"
         android:gravity="center_horizontal"
         android:background="#CC1A1A1A">
 
-        <LinearLayout
-            android:id="@+id/dockApps"
+        <ScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:orientation="vertical"
-            android:gravity="center_horizontal"
-            android:paddingTop="16dp" />
+            android:scrollbars="none"
+            android:overScrollMode="never">
+
+            <LinearLayout
+                android:id="@+id/dockApps"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:gravity="center_horizontal"
+                android:paddingTop="16dp" />
+        </ScrollView>
 
         <ImageView
             android:id="@+id/btnExit"

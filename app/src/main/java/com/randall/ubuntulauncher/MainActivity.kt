@@ -1,23 +1,40 @@
 package com.randall.ubuntulauncher
 
+import android.app.ActivityManager
 import android.app.admin.DevicePolicyManager
 import android.content.ClipData
 import android.content.ComponentName
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.LauncherApps
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.net.Uri
+import android.os.BatteryManager
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
+import android.os.StatFs
 import android.provider.Settings
+import android.text.InputType
 import android.view.DragEvent
 import android.view.GestureDetector
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -30,21 +47,54 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Calendar
+import kotlin.concurrent.thread
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
-data class AppItem(val label: String, val packageName: String, val icon: Drawable)
+data class AppItem(
+    val label: String,
+    val packageName: String,
+    val icon: Drawable,
+    val shortcutId: String? = null,
+    val webUrl: String? = null
+) {
+    // Identificador único: app sola, app + acceso directo, o página web
+    val key: String
+        get() = when {
+            webUrl != null -> "web:" + Uri.encode(webUrl)
+            shortcutId != null -> "$packageName/$shortcutId"
+            else -> packageName
+        }
+}
+
+data class WebPage(val name: String, val url: String)
 
 class MainActivity : AppCompatActivity() {
+
+    // Clima: cambie estas 3 líneas si quiere otra ciudad
+    private val weatherLat = 9.85
+    private val weatherLon = -83.94
+    private val weatherCity = "El Guarco"
 
     private lateinit var appGrid: RecyclerView
     private lateinit var pageAdapter: PageAdapter
     private lateinit var backCallback: OnBackPressedCallback
     private lateinit var dockContainer: LinearLayout
+    private lateinit var homeScroll: View
+    private lateinit var quickRow: LinearLayout
     private lateinit var allApps: MutableList<AppItem>
     private lateinit var doubleTapDetector: GestureDetector
     private val dockPackages = mutableListOf<String>()
+    private val failedFavicons = mutableSetOf<String>()
     private val uiHandler = Handler(Looper.getMainLooper())
     private var edgeDirection = 0
+    private var lastWeatherTime = 0L
     private val edgeRunnable = object : Runnable {
         override fun run() {
             if (edgeDirection != 0) {
@@ -94,12 +144,18 @@ class MainActivity : AppCompatActivity() {
         renderDock()
         setupDockDrop(findViewById(R.id.dockColumn))
 
+        // Pantalla principal
+        homeScroll = findViewById(R.id.homeScroll)
+        quickRow = findViewById(R.id.quickRow)
+        findViewById<TextView>(R.id.weatherCity).text = weatherCity
+        setupQuickAccess()
+
         findViewById<TextView>(R.id.btnShowApps).setOnClickListener {
-            appGrid.visibility = if (appGrid.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            backCallback.isEnabled = appGrid.visibility == View.VISIBLE
+            setDrawerVisible(appGrid.visibility != View.VISIBLE)
         }
 
         findViewById<ImageView>(R.id.btnExit).setOnClickListener { showExitDialog() }
+        findViewById<TextView>(R.id.btnWeb).setOnClickListener { showWebMenu() }
 
         backCallback = object : OnBackPressedCallback(false) {
             override fun handleOnBackPressed() = hideGrid()
@@ -113,6 +169,16 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
         })
+
+        fetchMissingFavicons(loadWebs())
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshShortcutsIfChanged()
+        refreshGreeting()
+        refreshStatus()
+        refreshWeather()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -124,6 +190,304 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    // ---------- Pantalla principal ----------
+
+    private fun setDrawerVisible(visible: Boolean) {
+        appGrid.visibility = if (visible) View.VISIBLE else View.GONE
+        homeScroll.visibility = if (visible) View.GONE else View.VISIBLE
+        backCallback.isEnabled = visible
+    }
+
+    private fun setupQuickAccess() {
+        quickRow.removeAllViews()
+        val groups = listOf(
+            listOf("com.whatsapp", "com.whatsapp.w4b"),
+            listOf("com.google.android.gm"),
+            listOf("com.samsung.android.messaging", "com.google.android.apps.messaging")
+        )
+        groups.forEach { candidates ->
+            val app = candidates.firstNotNullOfOrNull { pkg ->
+                allApps.firstOrNull {
+                    it.shortcutId == null && it.webUrl == null && it.packageName == pkg
+                }
+            } ?: return@forEach
+            val card = layoutInflater.inflate(R.layout.item_quick, quickRow, false)
+            card.findViewById<ImageView>(R.id.quickIcon).setImageDrawable(app.icon)
+            card.findViewById<TextView>(R.id.quickLabel).text = app.label
+            card.setOnClickListener { openApp(app) }
+            quickRow.addView(card)
+        }
+    }
+
+    private fun refreshGreeting() {
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val text = when {
+            hour < 12 -> "Buenos días"
+            hour < 18 -> "Buenas tardes"
+            else -> "Buenas noches"
+        }
+        findViewById<TextView>(R.id.greeting).text = text
+    }
+
+    private fun gb(bytes: Long): String = "%.1f".format(bytes / 1073741824.0)
+
+    private fun refreshStatus() {
+        // Batería
+        val bi = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = bi?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val status = bi?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+        val batPct = if (level >= 0 && scale > 0) level * 100 / scale else 0
+        findViewById<TextView>(R.id.batText).text =
+            "🔋 Batería  $batPct%" + (if (charging) "  ⚡ cargando" else "")
+        findViewById<ProgressBar>(R.id.batBar).progress = batPct
+
+        // Memoria
+        val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        val ramUsed = mi.totalMem - mi.availMem
+        val ramPct = (ramUsed * 100 / mi.totalMem).toInt()
+        findViewById<TextView>(R.id.ramText).text =
+            "🧠 Memoria  ${gb(ramUsed)} / ${gb(mi.totalMem)} GB"
+        findViewById<ProgressBar>(R.id.ramBar).progress = ramPct
+
+        // Almacenamiento
+        val st = StatFs(Environment.getDataDirectory().path)
+        val total = st.totalBytes
+        val used = total - st.availableBytes
+        val stoPct = (used * 100 / total).toInt()
+        findViewById<TextView>(R.id.stoText).text =
+            "💾 Almacenamiento  ${gb(used)} / ${gb(total)} GB"
+        findViewById<ProgressBar>(R.id.stoBar).progress = stoPct
+    }
+
+    private fun weatherInfo(code: Int): Pair<String, String> = when (code) {
+        0 -> Pair("☀️", "Despejado")
+        1, 2 -> Pair("⛅", "Parcialmente nublado")
+        3 -> Pair("☁️", "Nublado")
+        45, 48 -> Pair("🌫️", "Niebla")
+        51, 53, 55, 56, 57 -> Pair("🌦️", "Llovizna")
+        61, 63, 65, 66, 67 -> Pair("🌧️", "Lluvia")
+        71, 73, 75, 77 -> Pair("❄️", "Nieve")
+        80, 81, 82 -> Pair("🌧️", "Chubascos")
+        85, 86 -> Pair("❄️", "Chubascos de nieve")
+        95, 96, 99 -> Pair("⛈️", "Tormenta")
+        else -> Pair("🌡️", "Clima")
+    }
+
+    private fun refreshWeather() {
+        val now = System.currentTimeMillis()
+        if (now - lastWeatherTime < 20 * 60 * 1000) return
+        lastWeatherTime = now
+        thread {
+            try {
+                val url = URL(
+                    "https://api.open-meteo.com/v1/forecast?latitude=$weatherLat&longitude=$weatherLon" +
+                            "&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m" +
+                            "&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1"
+                )
+                val conn = url.openConnection() as HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                conn.disconnect()
+
+                val json = JSONObject(body)
+                val cur = json.getJSONObject("current")
+                val daily = json.getJSONObject("daily")
+                val temp = cur.getDouble("temperature_2m").roundToInt()
+                val hum = cur.getInt("relative_humidity_2m")
+                val wind = cur.getDouble("wind_speed_10m").roundToInt()
+                val code = cur.getInt("weather_code")
+                val max = daily.getJSONArray("temperature_2m_max").getDouble(0).roundToInt()
+                val min = daily.getJSONArray("temperature_2m_min").getDouble(0).roundToInt()
+                val info = weatherInfo(code)
+
+                runOnUiThread {
+                    findViewById<TextView>(R.id.weatherIcon).text = info.first
+                    findViewById<TextView>(R.id.weatherTemp).text = "$temp°"
+                    findViewById<TextView>(R.id.weatherDesc).text = info.second
+                    findViewById<TextView>(R.id.weatherExtra).text =
+                        "Máx $max° · Mín $min° · 💧$hum% · 💨$wind km/h"
+                }
+            } catch (e: Exception) {
+                lastWeatherTime = 0L
+                runOnUiThread {
+                    findViewById<TextView>(R.id.weatherDesc).text = "Sin conexión"
+                }
+            }
+        }
+    }
+
+    // ---------- Páginas web ----------
+
+    private fun loadWebs(): List<WebPage> {
+        val raw = getSharedPreferences("launcher", MODE_PRIVATE).getString("webs", null)
+            ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                WebPage(o.getString("n"), o.getString("u"))
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveWebs(list: List<WebPage>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("n", it.name).put("u", it.url)) }
+        getSharedPreferences("launcher", MODE_PRIVATE)
+            .edit()
+            .putString("webs", arr.toString())
+            .apply()
+    }
+
+    private fun showWebMenu() {
+        AlertDialog.Builder(this)
+            .setTitle("Páginas web")
+            .setItems(arrayOf("Agregar página web", "Quitar página web")) { _, which ->
+                if (which == 0) showAddWebDialog() else showRemoveWebDialog()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showAddWebDialog() {
+        val pad = (20 * resources.displayMetrics.density).toInt()
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(pad, pad / 2, pad, 0)
+        val name = EditText(this)
+        name.hint = "Nombre (ejemplo: Gmail)"
+        val url = EditText(this)
+        url.hint = "Dirección (ejemplo: mail.google.com)"
+        url.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        box.addView(name)
+        box.addView(url)
+        AlertDialog.Builder(this)
+            .setTitle("Agregar página web")
+            .setView(box)
+            .setPositiveButton("Agregar") { _, _ ->
+                addWeb(name.text.toString(), url.text.toString())
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun addWeb(nameRaw: String, urlRaw: String) {
+        var url = urlRaw.trim()
+        if (url.isEmpty()) {
+            Toast.makeText(this, "Escriba la dirección de la página", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://$url"
+        val name = nameRaw.trim().ifEmpty { Uri.parse(url).host ?: url }
+        val list = loadWebs().toMutableList()
+        if (list.any { it.url == url }) {
+            Toast.makeText(this, "Esa página ya está agregada", Toast.LENGTH_SHORT).show()
+            return
+        }
+        list.add(WebPage(name, url))
+        saveWebs(list)
+        rebuildApps()
+        fetchMissingFavicons(list)
+        Toast.makeText(this, "Agregada: $name", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showRemoveWebDialog() {
+        val webs = loadWebs()
+        if (webs.isEmpty()) {
+            Toast.makeText(this, "Todavía no hay páginas agregadas", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = webs.map { it.name }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Quitar página web")
+            .setItems(names) { _, which ->
+                val list = webs.toMutableList()
+                list.removeAt(which)
+                saveWebs(list)
+                rebuildApps()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun faviconFile(url: String): File {
+        val host = Uri.parse(url).host ?: "sitio"
+        return File(cacheDir, "fav_$host.png")
+    }
+
+    private fun letterIcon(label: String): Drawable {
+        val size = 192
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = Color.parseColor("#E95420")
+        canvas.drawRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), 48f, 48f, paint)
+        paint.color = Color.WHITE
+        paint.textSize = 110f
+        paint.textAlign = Paint.Align.CENTER
+        val letter = label.trim().take(1).uppercase().ifEmpty { "?" }
+        val y = size / 2f - (paint.descent() + paint.ascent()) / 2f
+        canvas.drawText(letter, size / 2f, y, paint)
+        return BitmapDrawable(resources, bmp)
+    }
+
+    private fun faviconTile(fav: Bitmap): Drawable {
+        val size = 192
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = Color.WHITE
+        canvas.drawRoundRect(RectF(0f, 0f, size.toFloat(), size.toFloat()), 48f, 48f, paint)
+        val scaled = Bitmap.createScaledBitmap(fav, 112, 112, true)
+        canvas.drawBitmap(scaled, (size - 112) / 2f, (size - 112) / 2f, null)
+        return BitmapDrawable(resources, bmp)
+    }
+
+    private fun webIcon(label: String, url: String): Drawable {
+        val f = faviconFile(url)
+        if (f.exists()) {
+            val fav = BitmapFactory.decodeFile(f.path)
+            if (fav != null) return faviconTile(fav)
+        }
+        return letterIcon(label)
+    }
+
+    private fun fetchMissingFavicons(webs: List<WebPage>) {
+        val missing = webs.filter { !faviconFile(it.url).exists() && it.url !in failedFavicons }
+        if (missing.isEmpty()) return
+        thread {
+            var changed = false
+            for (w in missing) {
+                try {
+                    val host = Uri.parse(w.url).host ?: continue
+                    val conn = URL("https://www.google.com/s2/favicons?domain=$host&sz=128")
+                        .openConnection() as HttpURLConnection
+                    conn.connectTimeout = 6000
+                    conn.readTimeout = 6000
+                    val bytes = conn.inputStream.use { it.readBytes() }
+                    conn.disconnect()
+                    if (bytes.isNotEmpty()) {
+                        faviconFile(w.url).writeBytes(bytes)
+                        changed = true
+                    } else {
+                        failedFavicons.add(w.url)
+                    }
+                } catch (e: Exception) {
+                    failedFavicons.add(w.url)
+                }
+            }
+            if (changed) runOnUiThread { rebuildApps() }
+        }
+    }
+
     // ---------- Apagar pantalla ----------
 
     private fun iconViews(): List<View> {
@@ -131,6 +495,10 @@ class MainActivity : AppCompatActivity() {
         for (i in 0 until dockContainer.childCount) list.add(dockContainer.getChildAt(i))
         list.add(findViewById<View>(R.id.btnExit))
         list.add(findViewById<View>(R.id.btnShowApps))
+        list.add(findViewById<View>(R.id.btnWeb))
+        if (homeScroll.visibility == View.VISIBLE) {
+            for (i in 0 until quickRow.childCount) list.add(quickRow.getChildAt(i))
+        }
         if (appGrid.visibility == View.VISIBLE) {
             for (i in 0 until appGrid.childCount) {
                 val pageGrid = appGrid.getChildAt(i).findViewById<RecyclerView>(R.id.pageGrid) ?: continue
@@ -169,24 +537,24 @@ class MainActivity : AppCompatActivity() {
     private fun applySavedOrder(apps: List<AppItem>): List<AppItem> {
         val saved = getSharedPreferences("launcher", MODE_PRIVATE).getString("order", null)
             ?: return apps
-        val byPkg = apps.associateBy { it.packageName }
-        val ordered = saved.split(",").filter { it.isNotEmpty() }.mapNotNull { byPkg[it] }
-        val orderedPkgs = ordered.map { it.packageName }.toSet()
-        val rest = apps.filter { it.packageName !in orderedPkgs }
+        val byKey = apps.associateBy { it.key }
+        val ordered = saved.split(",").filter { it.isNotEmpty() }.mapNotNull { byKey[it] }
+        val orderedKeys = ordered.map { it.key }.toSet()
+        val rest = apps.filter { it.key !in orderedKeys }
         return ordered + rest
     }
 
     private fun saveOrder() {
         getSharedPreferences("launcher", MODE_PRIVATE)
             .edit()
-            .putString("order", allApps.joinToString(",") { it.packageName })
+            .putString("order", allApps.joinToString(",") { it.key })
             .apply()
     }
 
     private fun swapApps(a: AppItem, b: AppItem) {
-        if (a.packageName == b.packageName) return
-        val i = allApps.indexOfFirst { it.packageName == a.packageName }
-        val j = allApps.indexOfFirst { it.packageName == b.packageName }
+        if (a.key == b.key) return
+        val i = allApps.indexOfFirst { it.key == a.key }
+        val j = allApps.indexOfFirst { it.key == b.key }
         if (i < 0 || j < 0) return
         val tmp = allApps[i]
         allApps[i] = allApps[j]
@@ -237,11 +605,11 @@ class MainActivity : AppCompatActivity() {
         val saved = getSharedPreferences("launcher", MODE_PRIVATE).getString("dock", null)
         dockPackages.clear()
         if (saved == null) {
-            dockPackages.addAll(allApps.take(5).map { it.packageName })
+            dockPackages.addAll(allApps.take(5).map { it.key })
         } else {
             dockPackages.addAll(saved.split(",").filter { it.isNotEmpty() })
         }
-        val installed = allApps.map { it.packageName }.toSet()
+        val installed = allApps.map { it.key }.toSet()
         dockPackages.retainAll(installed)
     }
 
@@ -255,8 +623,8 @@ class MainActivity : AppCompatActivity() {
     private fun renderDock() {
         dockContainer.removeAllViews()
         val size = (48 * resources.displayMetrics.density).toInt()
-        dockPackages.forEach { pkg ->
-            val app = allApps.firstOrNull { it.packageName == pkg } ?: return@forEach
+        dockPackages.forEach { k ->
+            val app = allApps.firstOrNull { it.key == k } ?: return@forEach
             val iv = ImageView(this)
             iv.setImageDrawable(app.icon)
             iv.layoutParams = LinearLayout.LayoutParams(size, size).apply { bottomMargin = size / 4 }
@@ -273,7 +641,7 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle(app.label)
             .setItems(arrayOf("Quitar del dock")) { _, _ ->
-                dockPackages.remove(app.packageName)
+                dockPackages.remove(app.key)
                 saveDock()
                 renderDock()
             }
@@ -282,11 +650,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun addToDock(app: AppItem) {
-        if (dockPackages.contains(app.packageName)) {
+        if (dockPackages.contains(app.key)) {
             Toast.makeText(this, "${app.label} ya está en el dock", Toast.LENGTH_SHORT).show()
             return
         }
-        dockPackages.add(app.packageName)
+        dockPackages.add(app.key)
         saveDock()
         renderDock()
     }
@@ -296,7 +664,7 @@ class MainActivity : AppCompatActivity() {
         val down = findViewById<View>(R.id.edgeDown)
         up.visibility = View.VISIBLE
         down.visibility = View.VISIBLE
-        val data = ClipData.newPlainText("app", app.packageName)
+        val data = ClipData.newPlainText("app", app.key)
         val started = view.startDragAndDrop(data, View.DragShadowBuilder(view), app, 0)
         if (!started) {
             up.visibility = View.GONE
@@ -351,8 +719,7 @@ class MainActivity : AppCompatActivity() {
     // ---------- Resto ----------
 
     private fun hideGrid() {
-        appGrid.visibility = View.GONE
-        backCallback.isEnabled = false
+        setDrawerVisible(false)
     }
 
     private fun showExitDialog() {
@@ -379,17 +746,97 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // Accesos directos (páginas web, notas, etc.) fijados en este launcher
+    private fun loadShortcuts(): List<AppItem> {
+        val out = mutableListOf<AppItem>()
+        try {
+            val la = getSystemService(LAUNCHER_APPS_SERVICE) as LauncherApps
+            if (la.hasShortcutHostPermission()) {
+                val query = LauncherApps.ShortcutQuery()
+                    .setQueryFlags(LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED)
+                val list = la.getShortcuts(query, Process.myUserHandle()) ?: emptyList()
+                for (s in list) {
+                    if (!s.isEnabled) continue
+                    val icon = la.getShortcutIconDrawable(s, resources.displayMetrics.densityDpi)
+                        ?: continue
+                    val label = s.shortLabel?.toString() ?: s.id
+                    out.add(AppItem(label, s.`package`, icon, s.id))
+                }
+            }
+        } catch (e: Exception) {
+            // sin permiso o sin acceso a los accesos directos: se ignora
+        }
+        return out
+    }
+
     private fun loadApps(): List<AppItem> {
         val pm = packageManager
+        val result = LinkedHashMap<String, AppItem>()
+
+        // Apps que aparecen en la lista de apps
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return pm.queryIntentActivities(intent, 0)
-            .map { AppItem(it.loadLabel(pm).toString(), it.activityInfo.packageName, it.loadIcon(pm)) }
-            .filter { it.packageName != packageName }
-            .sortedBy { it.label.lowercase() }
+        for (ri in pm.queryIntentActivities(intent, 0)) {
+            val pkg = ri.activityInfo.packageName
+            if (pkg == packageName || result.containsKey(pkg)) continue
+            result[pkg] = AppItem(ri.loadLabel(pm).toString(), pkg, ri.loadIcon(pm))
+        }
+
+        // Apps con configuración rara que el método anterior no encontró
+        for (ai in pm.getInstalledApplications(0)) {
+            val pkg = ai.packageName
+            if (pkg == packageName || result.containsKey(pkg)) continue
+            if (pm.getLaunchIntentForPackage(pkg) == null) continue
+            result[pkg] = AppItem(ai.loadLabel(pm).toString(), pkg, ai.loadIcon(pm))
+        }
+
+        // Accesos directos
+        for (s in loadShortcuts()) result[s.key] = s
+
+        // Páginas web agregadas desde el botón 🌐 +
+        for (w in loadWebs()) {
+            val item = AppItem(w.name, "web", webIcon(w.name, w.url), null, w.url)
+            result[item.key] = item
+        }
+
+        return result.values.sortedBy { it.label.lowercase() }
+    }
+
+    private fun refreshShortcutsIfChanged() {
+        val current = allApps.filter { it.shortcutId != null }.map { it.key }.toSet()
+        val fresh = loadShortcuts().map { it.key }.toSet()
+        if (current != fresh) rebuildApps()
+    }
+
+    private fun rebuildApps() {
+        val fresh = applySavedOrder(loadApps())
+        allApps.clear()
+        allApps.addAll(fresh)
+        pageAdapter.update(allApps.chunked(24))
+        loadDock()
+        renderDock()
+        setupQuickAccess()
+        appGrid.post { applyFlyEffect(appGrid) }
     }
 
     private fun openApp(app: AppItem) {
-        packageManager.getLaunchIntentForPackage(app.packageName)?.let { startActivity(it) }
+        val sid = app.shortcutId
+        val web = app.webUrl
+        if (web != null) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(web)))
+            } catch (e: Exception) {
+                Toast.makeText(this, "No se pudo abrir ${app.label}", Toast.LENGTH_SHORT).show()
+            }
+        } else if (sid != null) {
+            try {
+                val la = getSystemService(LAUNCHER_APPS_SERVICE) as LauncherApps
+                la.startShortcut(app.packageName, sid, null, null, Process.myUserHandle())
+            } catch (e: Exception) {
+                Toast.makeText(this, "No se pudo abrir ${app.label}", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            packageManager.getLaunchIntentForPackage(app.packageName)?.let { startActivity(it) }
+        }
         hideGrid()
     }
 }

@@ -16,13 +16,32 @@ import android.widget.TextView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 
+// Interruptores: ponga false para apagar cada función sin borrar nada
+private const val ICON_ENABLED = true
+private const val GESTURE_ENABLED = true
+
 // Se ejecuta una sola vez al iniciar la app y vigila cuándo se abre el launcher
 class TerminalLauncherApp : Application() {
     override fun onCreate() {
         super.onCreate()
         registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) {
-                if (activity is MainActivity) TerminalIcon.attach(activity)
+                if (activity is MainActivity) {
+                    if (ICON_ENABLED) {
+                        try {
+                            TerminalIcon.attach(activity)
+                        } catch (e: Exception) {
+                            // un fallo del ícono no afecta al launcher
+                        }
+                    }
+                    if (GESTURE_ENABLED) {
+                        try {
+                            TerminalGesture.install(activity)
+                        } catch (e: Exception) {
+                            // un fallo del gesto no afecta al launcher
+                        }
+                    }
+                }
             }
 
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}

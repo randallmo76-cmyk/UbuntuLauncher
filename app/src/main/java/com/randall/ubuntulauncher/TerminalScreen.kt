@@ -25,33 +25,55 @@ import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
-class TerminalScreen : AppCompatActivity() {
+class TerminalScreen : AppCompatActivity(), TerminalOutput {
 
     private val orange = Color.parseColor("#E95420")
     private val white = Color.WHITE
     private val errorColor = Color.parseColor("#FF5555")
-    private val promptText = "user@android:~$ "
+    private val dimColor = Color.parseColor("#8A8A8A")
 
+    private lateinit var session: TerminalSession
     private lateinit var scroll: ScrollView
     private lateinit var output: TextView
     private lateinit var input: EditText
+    private lateinit var titleView: TextView
+    private lateinit var promptView: TextView
 
     private val buffer = SpannableStringBuilder()
-    private val history = mutableListOf<String>()
     private var histIndex = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+        session = TerminalSession(this)
+        AppCommands.register(session.registry, InstalledApps(this))
         setContentView(buildUi())
         printWelcome()
+        updatePrompt()
         input.post { focusInput() }
         onBackPressedDispatcher.addCallback(this) { finish() }
+    }
+
+    // ---------- Lo que la sesión necesita de la pantalla ----------
+
+    override fun write(text: String, color: TermColor) {
+        val c = when (color) {
+            TermColor.TEXT -> white
+            TermColor.ACCENT -> orange
+            TermColor.ERROR -> errorColor
+            TermColor.DIM -> dimColor
+        }
+        append(text, c)
+    }
+
+    override fun clearScreen() {
+        buffer.clear()
+    }
+
+    override fun closeTerminal() {
+        finish()
     }
 
     // ---------- Pantalla (todo en código, sin archivo de diseño) ----------
@@ -83,12 +105,12 @@ class TerminalScreen : AppCompatActivity() {
         titleBar.setBackgroundColor(Color.parseColor("#2C2C2C"))
         titleBar.setPadding(dp(14), 0, dp(6), 0)
 
-        val title = TextView(this)
-        title.text = "user@android: ~"
-        title.typeface = mono(true)
-        title.textSize = 13f
-        title.setTextColor(white)
-        titleBar.addView(title, LinearLayout.LayoutParams(0, wrap, 1f))
+        titleView = TextView(this)
+        titleView.text = "user@android: ~"
+        titleView.typeface = mono(true)
+        titleView.textSize = 13f
+        titleView.setTextColor(white)
+        titleBar.addView(titleView, LinearLayout.LayoutParams(0, wrap, 1f))
 
         val close = TextView(this)
         close.text = "✕"
@@ -119,12 +141,12 @@ class TerminalScreen : AppCompatActivity() {
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
 
-        val prompt = TextView(this)
-        prompt.text = promptText
-        prompt.typeface = mono(true)
-        prompt.textSize = 14f
-        prompt.setTextColor(orange)
-        row.addView(prompt)
+        promptView = TextView(this)
+        promptView.text = "user@android:~$ "
+        promptView.typeface = mono(true)
+        promptView.textSize = 14f
+        promptView.setTextColor(orange)
+        row.addView(promptView)
 
         input = EditText(this)
         input.background = null
@@ -231,10 +253,6 @@ class TerminalScreen : AppCompatActivity() {
         }
     }
 
-    private fun out(text: String = "", color: Int = white) {
-        append(text + "\n", color)
-    }
-
     private fun render() {
         if (buffer.length > 20000) buffer.delete(0, 5000)
         output.text = buffer
@@ -246,74 +264,27 @@ class TerminalScreen : AppCompatActivity() {
     }
 
     private fun printWelcome() {
-        out("Ubuntu Launcher Terminal", orange)
-        out("Type \"commands\" to view available commands.")
+        session.out("Ubuntu Launcher Terminal", TermColor.ACCENT)
+        session.out("Type \"commands\" to view available commands.")
         render()
     }
 
-    // ---------- Comandos e historial ----------
+    private fun updatePrompt() {
+        promptView.text = session.prompt()
+        titleView.text = "user@android: " + session.promptPath()
+    }
+
+    // ---------- Entrada e historial ----------
 
     private fun submit() {
         val text = input.text.toString()
         input.setText("")
-        val line = text.trim()
-        append(promptText, orange)
+        append(session.prompt(), orange)
         append(text + "\n", white)
-        if (line.isNotEmpty()) {
-            history.add(line)
-            execute(line)
-        }
-        histIndex = history.size
+        session.execute(text)
+        histIndex = session.history.size
+        updatePrompt()
         render()
-    }
-
-    private fun execute(line: String) {
-        val parts = line.split(Regex("\\s+"))
-        val cmd = parts[0].lowercase()
-        val args = parts.drop(1)
-        when (cmd) {
-            "commands" -> showCommands()
-            "help" -> showHelp()
-            "clear" -> buffer.clear()
-            "history" -> showHistory()
-            "date" -> out(SimpleDateFormat("EEE MMM d HH:mm:ss zzz yyyy", Locale.US).format(Date()))
-            "whoami" -> out("user")
-            "pwd" -> out("/home/user")
-            "echo" -> out(args.joinToString(" "))
-            "exit" -> finish()
-            else -> {
-                out("Command not found: $cmd", errorColor)
-                out("Type \"commands\" to view available commands.")
-            }
-        }
-    }
-
-    private fun showCommands() {
-        out("Available commands:", orange)
-        listOf(
-            "commands" to "Show this list",
-            "help" to "Show help",
-            "clear" to "Clear the screen",
-            "history" to "Show the command history",
-            "date" to "Show the date and time",
-            "whoami" to "Show the user name",
-            "pwd" to "Show the current directory",
-            "echo" to "Print text",
-            "exit" to "Close the terminal"
-        ).forEach { (name, desc) -> out("  " + name.padEnd(10) + desc) }
-    }
-
-    private fun showHelp() {
-        out("Ubuntu Launcher Terminal - help", orange)
-        out("Type a command and press Enter.")
-        out("Use the arrow buttons to browse the command history.")
-        out("Type \"commands\" to view available commands.")
-    }
-
-    private fun showHistory() {
-        history.forEachIndexed { i, h ->
-            out(String.format(Locale.US, "%4d  %s", i + 1, h))
-        }
     }
 
     private fun setInput(text: String) {
@@ -322,12 +293,15 @@ class TerminalScreen : AppCompatActivity() {
     }
 
     private fun historyUp() {
+        val history = session.history
         if (history.isEmpty()) return
+        if (histIndex > history.size) histIndex = history.size
         if (histIndex > 0) histIndex--
         setInput(history[histIndex])
     }
 
     private fun historyDown() {
+        val history = session.history
         if (history.isEmpty()) return
         if (histIndex < history.size - 1) {
             histIndex++

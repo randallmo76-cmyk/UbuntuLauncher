@@ -195,13 +195,15 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Accesos rápidos -->
-                <LinearLayout
+                <!-- Accesos rápidos (carrusel horizontal) -->
+                <androidx.recyclerview.widget.RecyclerView
                     android:id="@+id/quickRow"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="12dp"
-                    android:orientation="horizontal" />
+                    android:clipToPadding="false"
+                    android:overScrollMode="never"
+                    android:scrollbars="none" />
 
                 <!-- Estado del celular -->
                 <LinearLayout
@@ -285,6 +287,36 @@
             android:background="#E62C001E"
             android:padding="8dp"
             android:visibility="gone" />
+
+        <!-- Copia de la barra de accesos rápidos: aparece al arrastrar desde el cajón -->
+        <LinearLayout
+            android:id="@+id/quickDropBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:layout_marginBottom="100dp"
+            android:background="#F22C001E"
+            android:orientation="vertical"
+            android:padding="8dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Suelte aquí para usar como acceso rápido"
+                android:textColor="#E95420"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/quickDrop"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:clipToPadding="false"
+                android:overScrollMode="never"
+                android:scrollbars="none" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/edgeUp"

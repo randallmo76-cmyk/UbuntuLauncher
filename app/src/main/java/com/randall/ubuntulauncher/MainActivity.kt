@@ -87,12 +87,18 @@ class MainActivity : AppCompatActivity() {
     private lateinit var backCallback: OnBackPressedCallback
     private lateinit var dockContainer: LinearLayout
     private lateinit var homeScroll: View
-    private lateinit var quickRow: LinearLayout
+    private lateinit var quickRow: RecyclerView
+    private lateinit var quickDrop: RecyclerView
+    private lateinit var quickDropBar: View
+    private lateinit var quickAdapter: QuickAdapter
+    private lateinit var quickStore: QuickStore
     private lateinit var allApps: MutableList<AppItem>
     private lateinit var doubleTapDetector: GestureDetector
     private val dockPackages = mutableListOf<String>()
+    private val quickKeys = mutableListOf<String>()
     private val failedFavicons = mutableSetOf<String>()
     private val uiHandler = Handler(Looper.getMainLooper())
+    private var dragFromDock: AppItem? = null
     private var edgeDirection = 0
     private var lastWeatherTime = 0L
     private val edgeRunnable = object : Runnable {
@@ -147,8 +153,10 @@ class MainActivity : AppCompatActivity() {
         // Pantalla principal
         homeScroll = findViewById(R.id.homeScroll)
         quickRow = findViewById(R.id.quickRow)
+        quickDrop = findViewById(R.id.quickDrop)
+        quickDropBar = findViewById(R.id.quickDropBar)
         findViewById<TextView>(R.id.weatherCity).text = weatherCity
-        setupQuickAccess()
+        initQuickBar()
 
         findViewById<TextView>(R.id.btnShowApps).setOnClickListener {
             setDrawerVisible(appGrid.visibility != View.VISIBLE)
@@ -190,33 +198,150 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
+    // ---------- Accesos rápidos (carrusel horizontal) ----------
+
+    private fun initQuickBar() {
+        quickStore = QuickStore(this)
+        quickAdapter = QuickAdapter(
+            { openApp(it) },
+            { app, pos -> showQuickMenu(app, pos) },
+            { showAppPicker("Agregar acceso rápido") { addQuick(it) } },
+            { pos, dragged -> dropOnCard(pos, dragged) },
+            { dragged -> addQuick(dragged) }
+        )
+        quickRow.layoutManager = LinearLayoutManager(this, RecyclerView.HORIZONTAL, false)
+        quickRow.adapter = quickAdapter
+        // La copia de la barra (visible al arrastrar desde el cajón) usa los mismos datos
+        quickDrop.layoutManager = LinearLayoutManager(this, RecyclerView.HORIZONTAL, false)
+        quickDrop.adapter = quickAdapter
+
+        // Soltar en un hueco de la barra = agregar al final
+        setupQuickDropZone(quickRow, quickRow, false)
+        setupQuickDropZone(quickDrop, quickDrop, false)
+        setupQuickDropZone(quickDropBar, null, true)
+
+        refreshQuick()
+    }
+
+    private fun refreshQuick() {
+        val saved = quickStore.load()
+        quickKeys.clear()
+        if (saved == null) {
+            // Primera vez: WhatsApp, Gmail, Mensajes, Teléfono, Cámara y Chrome
+            val defaults = QuickStore.defaults(allApps)
+            quickKeys.addAll(defaults)
+            quickStore.save(defaults)
+        } else {
+            quickKeys.addAll(saved)
+        }
+        quickKeys.retainAll(allApps.map { it.key }.toSet())
+        quickAdapter.submit(quickKeys.mapNotNull { k -> allApps.firstOrNull { it.key == k } })
+    }
+
+    private fun saveQuick() {
+        quickStore.save(quickKeys)
+    }
+
+    private fun setupQuickDropZone(zone: View, rv: RecyclerView?, hideOnEnd: Boolean) {
+        zone.setOnDragListener { v, event ->
+            when (event.action) {
+                DragEvent.ACTION_DRAG_STARTED -> event.localState is AppItem
+                DragEvent.ACTION_DRAG_LOCATION -> {
+                    if (rv != null) quickAdapter.scroller.update(rv, event.x)
+                    true
+                }
+                DragEvent.ACTION_DRAG_EXITED -> {
+                    quickAdapter.scroller.stop()
+                    true
+                }
+                DragEvent.ACTION_DROP -> {
+                    quickAdapter.scroller.stop()
+                    (event.localState as? AppItem)?.let { addQuick(it) }
+                    true
+                }
+                DragEvent.ACTION_DRAG_ENDED -> {
+                    quickAdapter.scroller.stop()
+                    if (hideOnEnd) v.visibility = View.GONE
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    private fun showQuickMenu(app: AppItem, pos: Int) {
+        AlertDialog.Builder(this)
+            .setTitle(app.label)
+            .setItems(arrayOf("Cambiar aplicación", "Eliminar de la barra")) { _, which ->
+                if (which == 0) {
+                    showAppPicker("Cambiar por...") { replaceAt(pos, it) }
+                } else {
+                    removeAt(pos)
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showAppPicker(title: String, onPick: (AppItem) -> Unit) {
+        val candidates = allApps
+            .filter { it.key !in quickKeys }
+            .sortedBy { it.label.lowercase() }
+        if (candidates.isEmpty()) {
+            Toast.makeText(this, "No hay más apps para agregar", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = candidates.map { it.label }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setItems(labels) { _, which -> onPick(candidates[which]) }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    // Agrega al final de la barra
+    private fun addQuick(app: AppItem) {
+        if (quickKeys.contains(app.key)) {
+            Toast.makeText(this, "${app.label} ya está en la barra", Toast.LENGTH_SHORT).show()
+            return
+        }
+        quickKeys.add(app.key)
+        saveQuick()
+        quickAdapter.add(app)
+        quickRow.smoothScrollToPosition(quickKeys.size)
+    }
+
+    // Soltar una app sobre una tarjeta: la reemplaza, sin mover las demás
+    private fun dropOnCard(pos: Int, dragged: AppItem) {
+        if (pos !in quickKeys.indices) return
+        if (quickKeys[pos] == dragged.key) return
+        replaceAt(pos, dragged)
+    }
+
+    private fun replaceAt(pos: Int, app: AppItem) {
+        if (pos !in quickKeys.indices) return
+        if (quickKeys.contains(app.key)) {
+            Toast.makeText(this, "${app.label} ya está en la barra", Toast.LENGTH_SHORT).show()
+            return
+        }
+        quickKeys[pos] = app.key
+        saveQuick()
+        quickAdapter.change(pos, app)
+    }
+
+    private fun removeAt(pos: Int) {
+        if (pos !in quickKeys.indices) return
+        quickKeys.removeAt(pos)
+        saveQuick()
+        quickAdapter.removeAt(pos)
+    }
+
     // ---------- Pantalla principal ----------
 
     private fun setDrawerVisible(visible: Boolean) {
         appGrid.visibility = if (visible) View.VISIBLE else View.GONE
         homeScroll.visibility = if (visible) View.GONE else View.VISIBLE
         backCallback.isEnabled = visible
-    }
-
-    private fun setupQuickAccess() {
-        quickRow.removeAllViews()
-        val groups = listOf(
-            listOf("com.whatsapp", "com.whatsapp.w4b"),
-            listOf("com.google.android.gm"),
-            listOf("com.samsung.android.messaging", "com.google.android.apps.messaging")
-        )
-        groups.forEach { candidates ->
-            val app = candidates.firstNotNullOfOrNull { pkg ->
-                allApps.firstOrNull {
-                    it.shortcutId == null && it.webUrl == null && it.packageName == pkg
-                }
-            } ?: return@forEach
-            val card = layoutInflater.inflate(R.layout.item_quick, quickRow, false)
-            card.findViewById<ImageView>(R.id.quickIcon).setImageDrawable(app.icon)
-            card.findViewById<TextView>(R.id.quickLabel).text = app.label
-            card.setOnClickListener { openApp(app) }
-            quickRow.addView(card)
-        }
     }
 
     private fun refreshGreeting() {
@@ -629,8 +754,9 @@ class MainActivity : AppCompatActivity() {
             iv.setImageDrawable(app.icon)
             iv.layoutParams = LinearLayout.LayoutParams(size, size).apply { bottomMargin = size / 4 }
             iv.setOnClickListener { openApp(app) }
+            // Pulsación larga: arrastrar el ícono (por ejemplo, a los accesos rápidos)
             iv.setOnLongClickListener {
-                confirmRemove(app)
+                startDrag(iv, app, true)
                 true
             }
             dockContainer.addView(iv)
@@ -659,16 +785,26 @@ class MainActivity : AppCompatActivity() {
         renderDock()
     }
 
-    private fun startDrag(view: View, app: AppItem) {
+    // Empieza a arrastrar un ícono (desde el cajón o desde el dock)
+    private fun startDrag(view: View, app: AppItem, fromDock: Boolean = false) {
+        val drawerOpen = appGrid.visibility == View.VISIBLE
         val up = findViewById<View>(R.id.edgeUp)
         val down = findViewById<View>(R.id.edgeDown)
-        up.visibility = View.VISIBLE
-        down.visibility = View.VISIBLE
+        if (drawerOpen) {
+            // Con el cajón abierto se oculta la pantalla principal:
+            // se muestra una copia de la barra de accesos rápidos para soltar ahí
+            up.visibility = View.VISIBLE
+            down.visibility = View.VISIBLE
+            quickDropBar.visibility = View.VISIBLE
+        }
+        dragFromDock = if (fromDock) app else null
         val data = ClipData.newPlainText("app", app.key)
         val started = view.startDragAndDrop(data, View.DragShadowBuilder(view), app, 0)
         if (!started) {
             up.visibility = View.GONE
             down.visibility = View.GONE
+            quickDropBar.visibility = View.GONE
+            dragFromDock = null
         }
     }
 
@@ -680,13 +816,24 @@ class MainActivity : AppCompatActivity() {
                     v.setBackgroundColor(Color.parseColor("#CC4D2A1F"))
                     true
                 }
-                DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> {
+                DragEvent.ACTION_DRAG_EXITED -> {
                     v.setBackgroundColor(Color.parseColor("#CC1A1A1A"))
                     true
                 }
                 DragEvent.ACTION_DROP -> {
-                    val app = event.localState as AppItem
-                    addToDock(app)
+                    v.setBackgroundColor(Color.parseColor("#CC1A1A1A"))
+                    // Si el ícono venía del propio dock, soltarlo aquí no hace nada
+                    if (dragFromDock == null) {
+                        (event.localState as? AppItem)?.let { addToDock(it) }
+                    }
+                    true
+                }
+                DragEvent.ACTION_DRAG_ENDED -> {
+                    v.setBackgroundColor(Color.parseColor("#CC1A1A1A"))
+                    val source = dragFromDock
+                    dragFromDock = null
+                    // Un ícono del dock que no se soltó en ningún sitio: ofrecer quitarlo
+                    if (source != null && !event.result) confirmRemove(source)
                     true
                 }
                 else -> true
@@ -814,7 +961,7 @@ class MainActivity : AppCompatActivity() {
         pageAdapter.update(allApps.chunked(24))
         loadDock()
         renderDock()
-        setupQuickAccess()
+        refreshQuick()
         appGrid.post { applyFlyEffect(appGrid) }
     }
 

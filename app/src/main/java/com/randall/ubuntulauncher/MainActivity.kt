@@ -64,7 +64,6 @@ data class AppItem(
     val shortcutId: String? = null,
     val webUrl: String? = null
 ) {
-    // Identificador único: app sola, app + acceso directo, o página web
     val key: String
         get() = when {
             webUrl != null -> "web:" + Uri.encode(webUrl)
@@ -77,7 +76,6 @@ data class WebPage(val name: String, val url: String)
 
 class MainActivity : AppCompatActivity() {
 
-    // Clima: cambie estas 3 líneas si quiere otra ciudad
     private val weatherLat = 9.85
     private val weatherLon = -83.94
     private val weatherCity = "El Guarco"
@@ -122,7 +120,6 @@ class MainActivity : AppCompatActivity() {
 
         allApps = applySavedOrder(loadApps()).toMutableList()
 
-        // Ventanas: cada página tiene 24 íconos y se pasa hacia abajo
         appGrid = findViewById(R.id.appGrid)
         appGrid.setPadding(0, 0, 0, 0)
         appGrid.layoutManager = LinearLayoutManager(this, RecyclerView.VERTICAL, false)
@@ -140,17 +137,14 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        // Franjas para cambiar de ventana mientras se arrastra
         setupEdge(findViewById(R.id.edgeUp), -1)
         setupEdge(findViewById(R.id.edgeDown), 1)
 
-        // Dock editable
         dockContainer = findViewById(R.id.dockApps)
         loadDock()
         renderDock()
         setupDockDrop(findViewById(R.id.dockColumn))
 
-        // Pantalla principal
         homeScroll = findViewById(R.id.homeScroll)
         quickRow = findViewById(R.id.quickRow)
         quickDrop = findViewById(R.id.quickDrop)
@@ -170,7 +164,6 @@ class MainActivity : AppCompatActivity() {
         }
         onBackPressedDispatcher.addCallback(this, backCallback)
 
-        // Doble toque en una zona sin íconos: apagar pantalla
         doubleTapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 if (!isOverIcon(e.rawX, e.rawY)) lockScreen()
@@ -198,8 +191,6 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    // ---------- Accesos rápidos (carrusel horizontal) ----------
-
     private fun initQuickBar() {
         quickStore = QuickStore(this)
         quickAdapter = QuickAdapter(
@@ -211,11 +202,9 @@ class MainActivity : AppCompatActivity() {
         )
         quickRow.layoutManager = LinearLayoutManager(this, RecyclerView.HORIZONTAL, false)
         quickRow.adapter = quickAdapter
-        // La copia de la barra (visible al arrastrar desde el cajón) usa los mismos datos
         quickDrop.layoutManager = LinearLayoutManager(this, RecyclerView.HORIZONTAL, false)
         quickDrop.adapter = quickAdapter
 
-        // Soltar en un hueco de la barra = agregar al final
         setupQuickDropZone(quickRow, quickRow, false)
         setupQuickDropZone(quickDrop, quickDrop, false)
         setupQuickDropZone(quickDropBar, null, true)
@@ -227,7 +216,6 @@ class MainActivity : AppCompatActivity() {
         val saved = quickStore.load()
         quickKeys.clear()
         if (saved == null) {
-            // Primera vez: WhatsApp, Gmail, Mensajes, Teléfono, Cámara y Chrome
             val defaults = QuickStore.defaults(allApps)
             quickKeys.addAll(defaults)
             quickStore.save(defaults)
@@ -299,7 +287,6 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    // Agrega al final de la barra
     private fun addQuick(app: AppItem) {
         if (quickKeys.contains(app.key)) {
             Toast.makeText(this, "${app.label} ya está en la barra", Toast.LENGTH_SHORT).show()
@@ -311,7 +298,6 @@ class MainActivity : AppCompatActivity() {
         quickRow.smoothScrollToPosition(quickKeys.size)
     }
 
-    // Soltar una app sobre una tarjeta: la reemplaza, sin mover las demás
     private fun dropOnCard(pos: Int, dragged: AppItem) {
         if (pos !in quickKeys.indices) return
         if (quickKeys[pos] == dragged.key) return
@@ -336,8 +322,6 @@ class MainActivity : AppCompatActivity() {
         quickAdapter.removeAt(pos)
     }
 
-    // ---------- Pantalla principal ----------
-
     private fun setDrawerVisible(visible: Boolean) {
         appGrid.visibility = if (visible) View.VISIBLE else View.GONE
         homeScroll.visibility = if (visible) View.GONE else View.VISIBLE
@@ -357,7 +341,6 @@ class MainActivity : AppCompatActivity() {
     private fun gb(bytes: Long): String = "%.1f".format(bytes / 1073741824.0)
 
     private fun refreshStatus() {
-        // Batería
         val bi = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = bi?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
@@ -369,7 +352,6 @@ class MainActivity : AppCompatActivity() {
             "🔋 Batería  $batPct%" + (if (charging) "  ⚡ cargando" else "")
         findViewById<ProgressBar>(R.id.batBar).progress = batPct
 
-        // Memoria
         val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
         val mi = ActivityManager.MemoryInfo()
         am.getMemoryInfo(mi)
@@ -379,7 +361,6 @@ class MainActivity : AppCompatActivity() {
             "🧠 Memoria  ${gb(ramUsed)} / ${gb(mi.totalMem)} GB"
         findViewById<ProgressBar>(R.id.ramBar).progress = ramPct
 
-        // Almacenamiento
         val st = StatFs(Environment.getDataDirectory().path)
         val total = st.totalBytes
         val used = total - st.availableBytes
@@ -446,8 +427,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-
-    // ---------- Páginas web ----------
 
     private fun loadWebs(): List<WebPage> {
         val raw = getSharedPreferences("launcher", MODE_PRIVATE).getString("webs", null)
@@ -613,8 +592,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ---------- Apagar pantalla ----------
-
     private fun iconViews(): List<View> {
         val list = mutableListOf<View>()
         for (i in 0 until dockContainer.childCount) list.add(dockContainer.getChildAt(i))
@@ -656,8 +633,6 @@ class MainActivity : AppCompatActivity() {
             startActivity(intent)
         }
     }
-
-    // ---------- Orden de los íconos ----------
 
     private fun applySavedOrder(apps: List<AppItem>): List<AppItem> {
         val saved = getSharedPreferences("launcher", MODE_PRIVATE).getString("order", null)
@@ -724,8 +699,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ---------- Dock ----------
-
     private fun loadDock() {
         val saved = getSharedPreferences("launcher", MODE_PRIVATE).getString("dock", null)
         dockPackages.clear()
@@ -754,7 +727,6 @@ class MainActivity : AppCompatActivity() {
             iv.setImageDrawable(app.icon)
             iv.layoutParams = LinearLayout.LayoutParams(size, size).apply { bottomMargin = size / 4 }
             iv.setOnClickListener { openApp(app) }
-            // Pulsación larga: arrastrar el ícono (por ejemplo, a los accesos rápidos)
             iv.setOnLongClickListener {
                 startDrag(iv, app, true)
                 true
@@ -785,14 +757,11 @@ class MainActivity : AppCompatActivity() {
         renderDock()
     }
 
-    // Empieza a arrastrar un ícono (desde el cajón o desde el dock)
     private fun startDrag(view: View, app: AppItem, fromDock: Boolean = false) {
         val drawerOpen = appGrid.visibility == View.VISIBLE
         val up = findViewById<View>(R.id.edgeUp)
         val down = findViewById<View>(R.id.edgeDown)
         if (drawerOpen) {
-            // Con el cajón abierto se oculta la pantalla principal:
-            // se muestra una copia de la barra de accesos rápidos para soltar ahí
             up.visibility = View.VISIBLE
             down.visibility = View.VISIBLE
             quickDropBar.visibility = View.VISIBLE
@@ -822,7 +791,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 DragEvent.ACTION_DROP -> {
                     v.setBackgroundColor(Color.parseColor("#CC1A1A1A"))
-                    // Si el ícono venía del propio dock, soltarlo aquí no hace nada
                     if (dragFromDock == null) {
                         (event.localState as? AppItem)?.let { addToDock(it) }
                     }
@@ -832,7 +800,6 @@ class MainActivity : AppCompatActivity() {
                     v.setBackgroundColor(Color.parseColor("#CC1A1A1A"))
                     val source = dragFromDock
                     dragFromDock = null
-                    // Un ícono del dock que no se soltó en ningún sitio: ofrecer quitarlo
                     if (source != null && !event.result) confirmRemove(source)
                     true
                 }
@@ -841,12 +808,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ---------- Efecto 3D ----------
-
     private fun applyFlyEffect(rv: RecyclerView) {
         val h = rv.height.toFloat()
         if (h == 0f) return
-        val tilt = 55f // si se ve al revés, cámbielo a -55f
+        val tilt = 55f
         for (i in 0 until rv.childCount) {
             val child = rv.getChildAt(i)
             val p = (child.top / h).coerceIn(-1f, 1f)
@@ -862,8 +827,6 @@ class MainActivity : AppCompatActivity() {
             child.alpha = 1f
         }
     }
-
-    // ---------- Resto ----------
 
     private fun hideGrid() {
         setDrawerVisible(false)
@@ -893,7 +856,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Accesos directos (páginas web, notas, etc.) fijados en este launcher
     private fun loadShortcuts(): List<AppItem> {
         val out = mutableListOf<AppItem>()
         try {
@@ -911,7 +873,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         } catch (e: Exception) {
-            // sin permiso o sin acceso a los accesos directos: se ignora
         }
         return out
     }
@@ -919,32 +880,23 @@ class MainActivity : AppCompatActivity() {
     private fun loadApps(): List<AppItem> {
         val pm = packageManager
         val result = LinkedHashMap<String, AppItem>()
-
-        // Apps que aparecen en la lista de apps
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         for (ri in pm.queryIntentActivities(intent, 0)) {
             val pkg = ri.activityInfo.packageName
             if (pkg == packageName || result.containsKey(pkg)) continue
             result[pkg] = AppItem(ri.loadLabel(pm).toString(), pkg, ri.loadIcon(pm))
         }
-
-        // Apps con configuración rara que el método anterior no encontró
         for (ai in pm.getInstalledApplications(0)) {
             val pkg = ai.packageName
             if (pkg == packageName || result.containsKey(pkg)) continue
             if (pm.getLaunchIntentForPackage(pkg) == null) continue
             result[pkg] = AppItem(ai.loadLabel(pm).toString(), pkg, ai.loadIcon(pm))
         }
-
-        // Accesos directos
         for (s in loadShortcuts()) result[s.key] = s
-
-        // Páginas web agregadas desde el botón 🌐 +
         for (w in loadWebs()) {
             val item = AppItem(w.name, "web", webIcon(w.name, w.url), null, w.url)
             result[item.key] = item
         }
-
         return result.values.sortedBy { it.label.lowercase() }
     }
 
@@ -994,16 +946,13 @@ class PageAdapter(
     private val onLongClick: (View, AppItem) -> Unit,
     private val onSwap: (AppItem, AppItem) -> Unit
 ) : RecyclerView.Adapter<PageAdapter.PageVH>() {
-
     class PageVH(v: View) : RecyclerView.ViewHolder(v) {
         val grid: RecyclerView = v.findViewById(R.id.pageGrid)
     }
-
     fun update(newPages: List<List<AppItem>>) {
         pages = newPages
         notifyDataSetChanged()
     }
-
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageVH {
         val v = LayoutInflater.from(parent.context).inflate(R.layout.item_page, parent, false)
         val vh = PageVH(v)
@@ -1012,11 +961,9 @@ class PageAdapter(
         }
         return vh
     }
-
     override fun onBindViewHolder(holder: PageVH, position: Int) {
         holder.grid.adapter = AppAdapter(pages[position], onClick, onLongClick, onSwap)
     }
-
     override fun getItemCount() = pages.size
 }
 
@@ -1026,15 +973,12 @@ class AppAdapter(
     private val onLongClick: (View, AppItem) -> Unit,
     private val onSwap: (AppItem, AppItem) -> Unit
 ) : RecyclerView.Adapter<AppAdapter.VH>() {
-
     class VH(v: View) : RecyclerView.ViewHolder(v) {
         val icon: ImageView = v.findViewById(R.id.icon)
         val label: TextView = v.findViewById(R.id.label)
     }
-
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
         VH(LayoutInflater.from(parent.context).inflate(R.layout.item_app, parent, false))
-
     override fun onBindViewHolder(holder: VH, position: Int) {
         val app = apps[position]
         holder.icon.setImageDrawable(app.icon)
@@ -1065,6 +1009,5 @@ class AppAdapter(
             }
         }
     }
-
     override fun getItemCount() = apps.size
 }
